@@ -78,3 +78,21 @@ curl -sS -X POST "$api/control/volume" \
 The serial loop sends 00 BA 00 level, waits for its link ACK, then sends 00 BA 03. A fresh 9C report must match the requested level; a transport ACK alone is not success. An unchanged volume is still verified by a fresh report. Only one transaction at a time; busy/mismatch/radio error returns 409, disconnected 503, timeout 504. A failed transaction with change_attempted=true may already have changed speaker volume; inspect status before retrying. No automatic replay on reconnection. The existing MAP27 link may retransmit an unacknowledged packet within the transaction. A client disconnect does not undo an accepted request. The control is loopback-only, with the same target header convention as Tait; local clients are trusted.
 
 With speaker-level recording, test small changes near the current calibrated value. This is radio volume readback, not a measurement of analogue recording gain. No guarantee of retention across power cycles or control-head attachment.
+
+## Reception RSSI
+
+Idle state requests remain at --poll (5 s); during valid RX, --rx-poll defaults
+to 0.2 s (minimum 0.1 s). Requests are queued only when the MAP27 link is free,
+and volume transactions retain priority. Every valid receive state report
+contributes one sample; idle and TX reports do not. RSSI is the radio's
+reported value, not a calibrated external measurement.
+
+GET /status includes rx_rssi (null outside reception). Each completed observed
+burst emits receiver.reception with reception.start/end (UTC), channel (number
+or null and zone), initial_dbm, min_dbm, peak_dbm, sum_dbm, samples, average_dbm,
+complete and reason. Average is the arithmetic mean of reported dBm samples,
+not mean linear RF power. A capture change splits a burst; a link loss, TX
+interruption or initial busy state yields a partial observation. Sample count
+is actual reports, not an estimate of how many should have arrived. No
+RSSI-only SSE events are emitted. The panel can archive the summary by event ID;
+daemon history is bounded and in memory.

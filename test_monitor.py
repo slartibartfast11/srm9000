@@ -38,7 +38,44 @@ class MonitorTests(unittest.IsolatedAsyncioTestCase):
         n = self.m.sequence
         self.m.receive(IDLE)
         self.assertEqual([e["event"] for e in self.m.recent(after=n)],
-                         ["receiver.idle", "channel.scanning"])
+                         ["receiver.reception", "receiver.idle", "channel.scanning"])
+
+    def test_reception_rssi(self):
+        self.m.receive(IDLE)
+        self.m.receive(CAPTURE)
+        n = self.m.sequence
+        self.m.receive(bytes.fromhex("00 9b 00 05 81 31 00 2a"))
+        self.assertEqual(self.m.sequence, n)
+        self.assertEqual(self.m.snapshot()["rx_rssi"]["average_dbm"], -84)
+        self.m.receive(IDLE)
+        r = self.m.recent(("receiver.reception",))[-1]["reception"]
+        self.assertEqual((r["samples"], r["initial_dbm"], r["min_dbm"], r["peak_dbm"]), (2, -87, -87, -81))
+        self.assertEqual(r["average_dbm"], -84)
+        self.assertEqual(r["channel"], {"channel":42, "zone":None})
+        self.assertTrue(r["complete"])
+        self.assertIsNone(self.m.snapshot()["rx_rssi"])
+
+    def test_reception_channel_change_and_disconnect(self):
+        self.m.receive(IDLE)
+        self.m.receive(CAPTURE)
+        self.m.receive(bytes.fromhex("00 9b 00 05 81 31 00 2b"))
+        self.m.transition("disconnected", "unplugged")
+        first, second = [e["reception"] for e in self.m.recent(("receiver.reception",))]
+        self.assertEqual(first["channel"]["channel"], 42)
+        self.assertTrue(first["complete"])
+        self.assertEqual(second["channel"]["channel"], 43)
+        self.assertFalse(second["complete"])
+        self.assertEqual(second["samples"], 1)
+
+    def test_initial_busy_is_partial(self):
+        self.m.receive(CAPTURE)
+        self.m.receive(IDLE)
+        self.assertFalse(self.m.recent(("receiver.reception",))[-1]["reception"]["complete"])
+
+    def test_tx_not_sampled(self):
+        self.m.receive(IDLE)
+        self.m.receive(bytes.fromhex("00 9b 00 05 91 2b 00 2a"))
+        self.assertIsNone(self.m.snapshot()["rx_rssi"])
 
     def test_initial_capture(self):
         self.m.receive(CAPTURE)

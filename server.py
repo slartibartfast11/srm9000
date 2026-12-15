@@ -29,7 +29,7 @@ def resolve(device):
     return str(Path(paths[0]).resolve())
 
 
-async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3, control=None):
+async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3, control=None, rx_poll=0.2):
     control = control or VolumeControl()
     clock = asyncio.get_running_loop().time
     while True:
@@ -47,11 +47,15 @@ async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3
                         raise OSError("short serial write")
 
                 def receive(payload):
-                    nonlocal last_state
+                    nonlocal last_state, next_poll
                     if trace:
                         LOG.info("APP RX %s", payload.hex(" "))
+                    was_receiving = monitor.reception is not None
                     if monitor.receive(payload):
                         last_state = clock()
+                        receiving = monitor.reception is not None
+                        if receiving != was_receiving:
+                            next_poll = last_state + (min(poll, rx_poll) if receiving else poll)
                     control.receive(payload)
 
                 def transition(ready, reason):
@@ -92,7 +96,7 @@ async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3
                     if link.ready and not control.active and t >= next_poll:
                         if not link.queue and link.pending is None:
                             link.enqueue(STATE)
-                        next_poll = t + poll
+                        next_poll = t + (min(poll, rx_poll) if monitor.reception is not None else poll)
                     link.tick(t)
                     await asyncio.sleep(0.02)
         except (OSError, ValueError, serial.SerialException) as exc:
@@ -104,17 +108,18 @@ async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3
         await asyncio.sleep(retry)
 
 
-def create_app(radio="simoco", name="UHF Omni", *, device=None, baud=19200, poll=5, trace=False, allow_volume_control=False):
+def create_app(radio="simoco", name="UHF Omni", *, device=None, baud=19200, poll=5, trace=False, allow_volume_control=False, rx_poll=0.2):
     monitor = Monitor(radio, name)
     control = VolumeControl(allow_volume_control)
 
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(serial_input(monitor, device, baud, poll, trace, control=control)) if device else None
+        task = asyncio.create_task(serial_input(monitor, device, baud, poll, trace, control=control, rx_poll=rx_poll)) if device else None
         try:
             yield
         finally:
             control.disconnect()
+            monitor.transition("disconnected", "service shutdown")
             if task:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -190,13 +195,16 @@ def main():
     parser.add_argument("--baud", type=int, default=19200)
     parser.add_argument("--port", type=int, default=8215)
     parser.add_argument("--poll", type=float, default=5)
+    parser.add_argument("--rx-poll", type=float, default=0.2, help="signal state polling interval during RX")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--allow-volume-control", action="store_true", help="enable explicit speaker volume POST")
     args = parser.parse_args()
     if args.baud <= 0 or not 1 <= args.port <= 65535 or not math.isfinite(args.poll) or args.poll < 0.5:
         parser.error("Expected positive baud, port 1-65535 and poll interval >= 0.5 seconds")
+    if not math.isfinite(args.rx_poll) or args.rx_poll < 0.1:
+        parser.error("RX polling interval must be at least 0.1 seconds")
     app = create_app(args.radio, args.name, device=args.device, baud=args.baud,
-                     poll=args.poll, trace=args.trace, allow_volume_control=args.allow_volume_control)
+                     poll=args.poll, trace=args.trace, allow_volume_control=args.allow_volume_control, rx_poll=args.rx_poll)
     uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, proxy_headers=False,
                 timeout_graceful_shutdown=3, access_log=False)
 

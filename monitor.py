@@ -27,6 +27,7 @@ class Monitor:
         self.last_byte = self.last_progress = self.last_state = None
         self.last_receiver = self.last_channel = None
         self.link_ready = False
+        self.reception = None
         self.clear()
 
     def clear(self):
@@ -38,7 +39,7 @@ class Monitor:
         return {"radio": self.radio, "name": self.name, "model": "SRM9000",
                 "source": "serial", "capabilities": {
                     "receiver_activity": "enabled", "channel_reporting": "enabled",
-                    "display": "unsupported", "position": "disabled"}}
+                    "display": "unsupported", "position": "disabled", "rssi": "enabled"}}
 
     def snapshot(self):
         return {"radio": self.radio, "source": "serial", "model": "SRM9000",
@@ -48,7 +49,8 @@ class Monitor:
                 "reported_channel": self.reported_channel, "flags": self.flags,
                 "firmware": self.firmware, "volume": self.volume,
                 "alert_offset": self.alert_offset, "data_volume": self.data_volume,
-                "last_radio_error": self.last_radio_error}
+                "last_radio_error": self.last_radio_error,
+                "rx_rssi": self.reception_stats()}
 
     def health(self):
         return {"radio": self.radio, "source": "serial", "phase": self.phase,
@@ -68,8 +70,50 @@ class Monitor:
         self.changed.set()
         self.changed = asyncio.Event()
 
+    def reception_stats(self):
+        if self.reception is None:
+            return None
+        r = self.reception
+        return {**r, "average_dbm": round(r["sum_dbm"] / r["samples"], 2)}
+
+    def finish_reception(self, stamp, reason):
+        if self.reception is None:
+            return
+        stats = self.reception_stats()
+        self.reception = None
+        stats.update(end=stamp, reason=reason,
+                     complete=stats["complete"] and reason in ("idle", "channel_change"))
+        self.publish("receiver.reception", reception=stats)
+
+    def sample_reception(self, record, stamp):
+        channel = record["channel"]
+        receiving = record["busy"] and not record["flags"]["transmitting"]
+        # An unknown scan member is never treated as a known channel.
+        label = channel["channel"] if channel["mode"] in ("selected", "captured") else None
+        identity = {"channel": label, "zone": channel["zone"] if label is not None else None}
+        if self.reception is not None:
+            old = self.reception
+            if not receiving or old["channel"] != identity:
+                self.finish_reception(stamp, "tx" if record["flags"]["transmitting"] else
+                                      "idle" if not receiving else "channel_change")
+        if not receiving:
+            return
+        value = record["rssi_dbm"]
+        if self.reception is None:
+            self.reception = {"start": stamp, "channel": identity,
+                              "complete": self.busy is not None and not (self.flags or {}).get("transmitting", False),
+                              "initial_dbm": value, "min_dbm": value, "peak_dbm": value,
+                              "sum_dbm": value, "samples": 1}
+        else:
+            r = self.reception
+            r["samples"] += 1
+            r["sum_dbm"] += value
+            r["min_dbm"] = min(r["min_dbm"], value)
+            r["peak_dbm"] = max(r["peak_dbm"], value)
+
     def transition(self, phase, error=None):
         if phase != "connected":
+            self.finish_reception(now(), "link_lost")
             self.clear()
         if self.phase != phase or self.error != error:
             self.phase, self.error = phase, error
@@ -85,6 +129,7 @@ class Monitor:
             self.last_state = self.last_progress
             if self.phase != "connected":
                 self.transition("connected")
+            self.sample_reception(record, self.last_progress)
             old_flags = self.flags
             new_busy = record["busy"]
             new_channel = record["channel"]
