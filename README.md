@@ -49,7 +49,7 @@ curl -sS "$api/events/recent?types=channel.*,receiver.*,radio.*&limit=20" | jq
 curl -N "$api/events?types=channel.*,receiver.*,radio.*"
 ```
 
-The API listens only on loopback. It uses the Tait channel and event shapes, a 512-event in-memory history, opaque resumable SSE IDs, snapshots/resets and 15-second idle heartbeats. RSSI-only polling changes are visible via status without generating events. Busy means valid signal, not merely carrier. The radio is connected only after a valid signal-state response; health returns 503 while disconnected/registering. Serial failure retries every three seconds; stale PMR state forces link re-registration even if transport ACKs still arrive. Firmware and volume are read on registration. No HTTP write endpoints; compatibility query/display endpoints report disabled/unavailable. No position processing, remote controls or persistent capture yet.
+The API listens only on loopback. It uses the Tait channel and event shapes, a 512-event in-memory history, opaque resumable SSE IDs, snapshots/resets and 15-second idle heartbeats. RSSI-only polling changes are visible via status without generating events. Busy means valid signal, not merely carrier. The radio is connected only after a valid signal-state response; health returns 503 while disconnected/registering. Serial failure retries every three seconds; stale PMR state forces link re-registration even if transport ACKs still arrive. Firmware and volume are read on registration. The sole optional write endpoint sets normal speaker volume; channel and display compatibility query endpoints remain disabled/unavailable. No position processing, RF controls or persistent capture yet.
 
 Optional systemd bench service after stopping the foreground process:
 
@@ -61,4 +61,20 @@ journalctl -u srm9000 -n 30
 curl -sS http://127.0.0.1:8215/api/v1/health | jq
 ```
 
-The unit assumes /opt/srm9000, /dev/ttyUSB5, a dialout-accessible device and free port 8215. Review before starting. Use a stable device symlink in production. Starting does not enable at boot. Stop with sudo systemctl stop srm9000. The Tait panel itself is not modified; its model validation will need a later integration change.
+The unit assumes /opt/srm9000, /dev/ttyUSB5, a dialout-accessible device and free port 8215. Review before starting. The example unit explicitly enables volume control; omit --allow-volume-control to disable it. Use a stable device symlink in production. Starting does not enable at boot. Stop with sudo systemctl stop srm9000. The Tait panel itself is not modified; its model validation will need a later integration change.
+
+## Speaker volume control
+
+Start the server with --allow-volume-control (included in the example systemd unit). Default is disabled for manual invocation. The endpoint accepts only an integer 0–31 and requires an explicit target header. It never changes volume at startup, on reconnect, or on a GET request. Normal speaker volume only; alert and data settings are not written.
+
+```sh
+api=http://127.0.0.1:8215/api/v1
+curl -sS "$api/status" | jq .volume
+curl -sS -X POST "$api/control/volume" \
+  -H 'X-Tait-Radio: simoco' -H 'Content-Type: application/json' \
+  -d '{"volume":20}' | jq
+```
+
+The serial loop sends 00 BA 00 level, waits for its link ACK, then sends 00 BA 03. A fresh 9C report must match the requested level; a transport ACK alone is not success. An unchanged volume is still verified by a fresh report. Only one transaction at a time; busy/mismatch/radio error returns 409, disconnected 503, timeout 504. A failed transaction with change_attempted=true may already have changed speaker volume; inspect status before retrying. No automatic replay on reconnection. The existing MAP27 link may retransmit an unacknowledged packet within the transaction. A client disconnect does not undo an accepted request. The control is loopback-only, with the same target header convention as Tait; local clients are trusted.
+
+With speaker-level recording, test small changes near the current calibrated value. This is radio volume readback, not a measurement of analogue recording gain. No guarantee of retention across power cycles or control-head attachment.
