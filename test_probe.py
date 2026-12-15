@@ -56,6 +56,18 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(report["busy"])
         self.assertEqual(report["rssi_dbm"], -87)
 
+    def test_live_frames(self):
+        # Frames from successful 19200 baud hardware session.
+        d = Decoder()
+        self.assertEqual(d.feed(bytes.fromhex("16 10 02 01 0e 01 01 10 03 8a 09")), [bytes.fromhex("01 0e 01 01")])
+        p, = d.feed(bytes.fromhex("16 10 02 04 02 01 00 00 9b 00 01 00 09 00 01 10 03 a4 4d"))
+        self.assertEqual(decode(p[4:])["rssi_dbm"], -121)
+        p, = d.feed(bytes.fromhex("16 10 02 04 03 01 00 00 9c 15 00 00 10 03 4c 2a"))
+        self.assertEqual(decode(p[4:])["volume"], 21)
+
+    def test_pmr_version(self):
+        self.assertEqual(decode(bytes.fromhex("00 9b 01 05 25"))["firmware"], "05.25")
+
     def test_no_false_scan_capture(self):
         report = decode(bytes.fromhex("00 9b 00 01 00 00 00 2a"))
         self.assertIsNone(report["channel"]["channel"])

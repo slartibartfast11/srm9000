@@ -11,6 +11,7 @@ LOG = logging.getLogger("srm9000")
 LOGIN = bytes.fromhex("00 b5 00 00 00 01 06")
 STATE = bytes.fromhex("00 b9 00")
 VERSION = bytes.fromhex("00 6b")
+PMR_VERSION = bytes.fromhex("00 b9 01")
 VOLUME = bytes.fromhex("00 ba 03")
 
 FLAGS = {
@@ -35,6 +36,9 @@ def decode(payload):
             "group": None}, "busy": flags["valid_signal"],
             "rssi_dbm": payload[5] - 130, "reported_channel": number,
             "flags": flags}
+    if payload[1:3] == b"\x9b\x01" and len(payload) == 5:
+        return {"event": "radio.version", "firmware": f"{payload[3]:02x}.{payload[4]:02x}",
+                "raw": payload.hex(" ")}
     if payload[1] == 0x7e and len(payload) >= 8:
         return {"event": "radio.version", "firmware": f"{payload[6]:02x}.{payload[7]:02x}",
                 "raw": payload.hex(" ")}
@@ -53,7 +57,7 @@ def decode(payload):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
-    parser.add_argument("--baud", type=int, default=9600)
+    parser.add_argument("--baud", type=int, default=19200)
     parser.add_argument("--radio", default="simoco")
     parser.add_argument("--seconds", type=float, default=30,
                         help="run duration; zero means until interrupted")
@@ -98,7 +102,7 @@ def main():
                         "phase": "connected" if ready else "disconnected",
                         "connected": ready, "channel": None, "busy": None, "error": reason})
                 if ready:
-                    for query in (LOGIN, STATE, VERSION, VOLUME):
+                    for query in (LOGIN, STATE, VERSION, PMR_VERSION, VOLUME):
                         link.enqueue(query)
                     next_poll = time.monotonic() + args.poll
 
