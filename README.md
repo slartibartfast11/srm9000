@@ -22,7 +22,43 @@ The link negotiates a one-packet window and performs CRC checking, DLE unstuffin
 
 ## Compatibility and limits
 
-Channel objects follow Tait's mode/zone/channel/group schema. Simoco reports the current channel number, not a zone or scan group ID; we retain the raw reported number and avoid labelling an active scan as a capture. Busy uses the valid-signal flag, not raw carrier (both are retained). RSSI and state flags are Simoco-specific extensions. JSON event lines are bench output, not yet the HTTP/SSE contract; the next milestone is a loopback daemon with /api/v1/info, /status, /channel, /health and events. No AVL or audio changes.
+Channel objects follow Tait's mode/zone/channel/group schema. Simoco reports a numeric field; while scanning/voting/Multiax is active and not stopped, its meaning is not yet verified (likely group number). We retain it as reported_channel and leave group and channel null. When stopped, captured is the common Tait-compatible representation; it does not imply the programmed mode was scanning rather than voting or Multiax. The shared flag is retained verbatim. Busy uses the valid-signal flag, not raw carrier (both are retained). RSSI and state flags are Simoco-specific extensions. The bench probe remains available; the HTTP daemon below provides the monitoring contract. No AVL or audio changes.
 
-References: MAP27 v1.4 sections 3–4 and Appendix A1; TMC TNM-EIS-E-0003 revision 1.19 pages 10–20, 34, 36–37, 50. Original proprietary documents and binaries are not included. Implementation is independent, not a port of the Windows DLL. Basic hardware interoperability verified at 19200 baud; extended link reliability and scan/channel semantics remain to be tested.
+References: MAP27 v1.4 sections 3–4 and Appendix A1; TMC TNM-EIS-E-0003 revision 1.19 pages 10–20, 34, 36–37, 50. Original proprietary documents and binaries are not included. Implementation is independent, not a port of the Windows DLL. Basic hardware interoperability verified at 19200 baud; firmware 06.33 confirmed via B9 01; extended link reliability and scan/channel semantics remain to be tested.
 
+
+## HTTP monitor (Starbase bench)
+
+Stop the probe before opening the same serial device. No changes to the existing Tait services are required.
+
+```sh
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest -v
+.venv/bin/python -m server simoco --device /dev/ttyUSB5 --port 8215
+```
+
+In a second terminal:
+
+```sh
+api=http://127.0.0.1:8215/api/v1
+curl -sS "$api/info" | jq
+curl -sS "$api/status" | jq
+curl -sS "$api/channel" | jq
+curl -sS "$api/health" | jq
+curl -sS "$api/events/recent?types=channel.*,receiver.*,radio.*&limit=20" | jq
+curl -N "$api/events?types=channel.*,receiver.*,radio.*"
+```
+
+The API listens only on loopback. It uses the Tait channel and event shapes, a 512-event in-memory history, opaque resumable SSE IDs, snapshots/resets and 15-second idle heartbeats. RSSI-only polling changes are visible via status without generating events. Busy means valid signal, not merely carrier. The radio is connected only after a valid signal-state response; health returns 503 while disconnected/registering. Serial failure retries every three seconds; stale PMR state forces link re-registration even if transport ACKs still arrive. Firmware and volume are read on registration. No HTTP write endpoints; compatibility query/display endpoints report disabled/unavailable. No position processing, remote controls or persistent capture yet.
+
+Optional systemd bench service after stopping the foreground process:
+
+```sh
+sudo install -m 0644 systemd/srm9000.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start srm9000
+journalctl -u srm9000 -n 30
+curl -sS http://127.0.0.1:8215/api/v1/health | jq
+```
+
+The unit assumes /opt/srm9000, /dev/ttyUSB5, a dialout-accessible device and free port 8215. Review before starting. Use a stable device symlink in production. Starting does not enable at boot. Stop with sudo systemctl stop srm9000. The Tait panel itself is not modified; its model validation will need a later integration change.
