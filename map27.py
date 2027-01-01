@@ -91,12 +91,14 @@ class Link:
         self.attempts = 0
         self.offer = n1
         self.sent_lr = False
+        self.establishment_attempts = 0
 
     def emit(self, body):
         self.send(frame(body))
 
     def lr(self, now):
         self.emit(bytes((LR, self.offer, 1, 1)))
+        self.establishment_attempts += 1
         self.sent_lr = True
         self.retry_at = now + 0.5
 
@@ -113,6 +115,7 @@ class Link:
         self.attempts = 0
         self.offer = self.n1
         self.sent_lr = False
+        self.establishment_attempts = 0
         self.transition(False, reason)
         self.lr(now)
 

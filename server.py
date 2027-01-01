@@ -20,6 +20,12 @@ from probe import LOGIN, STATE, PMR_VERSION, VOLUME
 from volume import VolumeControl
 
 LOG = logging.getLogger("uvicorn.error")
+MAX_ESTABLISHMENT_ATTEMPTS = 10
+MAX_SERIAL_RETRY = 30
+
+
+class SerialRecovery(Exception):
+    """Protocol progress has stopped; a new serial session is required."""
 
 
 def resolve(device):
@@ -29,16 +35,18 @@ def resolve(device):
     return str(Path(paths[0]).resolve())
 
 
-async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3, control=None, rx_poll=0.2):
+async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=1, control=None, rx_poll=0.2):
     control = control or VolumeControl()
     clock = asyncio.get_running_loop().time
+    retry_delay = retry
+    recovering = False
     while True:
         try:
             with serial.Serial(resolve(device), baud, timeout=0, write_timeout=0.2,
                                exclusive=True, rtscts=False, dsrdtr=False, xonxoff=False) as port:
                 decoder = Decoder()
                 next_poll = 0.0
-                last_state = 0.0
+                last_state = clock()
 
                 def send(wire):
                     if trace:
@@ -47,21 +55,25 @@ async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3
                         raise OSError("short serial write")
 
                 def receive(payload):
-                    nonlocal last_state, next_poll
+                    nonlocal last_state, next_poll, retry_delay, recovering
                     if trace:
                         LOG.info("APP RX %s", payload.hex(" "))
                     was_receiving = monitor.reception is not None
                     if monitor.receive(payload):
                         last_state = clock()
+                        # Only a valid application state report proves recovery.
+                        retry_delay = retry
+                        if recovering:
+                            LOG.info("MAP27 serial connection recovered on %s", device)
+                            recovering = False
                         receiving = monitor.reception is not None
                         if receiving != was_receiving:
                             next_poll = last_state + (min(poll, rx_poll) if receiving else poll)
                     control.receive(payload)
 
                 def transition(ready, reason):
-                    nonlocal next_poll, last_state
+                    nonlocal next_poll
                     monitor.link_ready = ready
-                    last_state = clock()
                     if ready:
                         monitor.transition("registering")
                         for query in (LOGIN, STATE, PMR_VERSION, VOLUME):
@@ -88,10 +100,17 @@ async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3
                         for packet in packets:
                             monitor.frames += 1
                             link.packet(packet, t)
-                    # Transport ACKs do not prove a functioning application.
-                    # A silent PMR state stream invalidates the snapshot.
-                    if link.ready and t - last_state > max(20, 4 * poll):
-                        link.reset(t, "PMR state report timeout")
+                    # Allow the final LR its full response interval. Raw bytes
+                    # (including repeated NULs) do not establish a MAP27 link.
+                    if (not link.ready and
+                            link.establishment_attempts >= MAX_ESTABLISHMENT_ATTEMPTS and
+                            t >= link.retry_at):
+                        raise SerialRecovery(
+                            f"MAP27 establishment failed after {link.establishment_attempts} LR attempts")
+                    # Transport ACKs and repeated link resets without a valid
+                    # PMR state report do not prove a functioning application.
+                    if t - last_state > max(20, 4 * poll):
+                        raise SerialRecovery("PMR state report timeout")
                     control.pump(link, t)
                     if link.ready and not control.active and t >= next_poll:
                         if not link.queue and link.pending is None:
@@ -99,13 +118,21 @@ async def serial_input(monitor, device, baud=19200, poll=5, trace=False, retry=3
                         next_poll = t + (min(poll, rx_poll) if monitor.reception is not None else poll)
                     link.tick(t)
                     await asyncio.sleep(0.02)
-        except (OSError, ValueError, serial.SerialException) as exc:
-            if monitor.error != str(exc):
-                LOG.warning("Serial unavailable: %s", exc)
+        except (SerialRecovery, OSError, ValueError, serial.SerialException) as exc:
+            # The context manager has closed the old port. Do not replay
+            # pending application commands on the next connection.
+            if isinstance(exc, SerialRecovery):
+                monitor.serial_recoveries += 1
+                LOG.warning("%s; reopening %s in %g s", exc, device, retry_delay)
+            else:
+                LOG.warning("Serial unavailable on %s: %s; retry in %g s",
+                            device, exc, retry_delay)
             control.disconnect()
             monitor.link_ready = False
             monitor.transition("disconnected", str(exc))
-        await asyncio.sleep(retry)
+            recovering = True
+        await asyncio.sleep(retry_delay)
+        retry_delay = min(MAX_SERIAL_RETRY, retry_delay * 2)
 
 
 def create_app(radio="simoco", name="UHF Omni", *, device=None, baud=19200, poll=5, trace=False, allow_volume_control=False, rx_poll=0.2):
