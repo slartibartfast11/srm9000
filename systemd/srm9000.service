@@ -1,0 +1,21 @@
+[Unit]
+Description=Simoco SRM9000 MAP27 monitor
+After=local-fs.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=dialout
+WorkingDirectory=/opt/srm9000
+ExecStart=/opt/srm9000/.venv/bin/python -m server simoco --device /dev/ttyUSB5 --port 8215 --allow-volume-control
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=8s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
