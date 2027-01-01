@@ -24,6 +24,7 @@ class Monitor:
         self.changed = asyncio.Event()
         self.started = now()
         self.bytes_seen = self.rejected = self.frames = self.link_resets = 0
+        self.serial_recoveries = 0
         self.last_byte = self.last_progress = self.last_state = None
         self.last_receiver = self.last_channel = None
         self.link_ready = False
@@ -57,7 +58,8 @@ class Monitor:
                 "connected": self.phase == "connected", "link_ready": self.link_ready,
                 "started_at": self.started, "bytes_seen": self.bytes_seen,
                 "rejected": self.rejected, "frames": self.frames,
-                "link_resets": self.link_resets, "last_byte_at": self.last_byte,
+                "link_resets": self.link_resets, "serial_recoveries": self.serial_recoveries,
+                "last_byte_at": self.last_byte,
                 "last_progress_at": self.last_progress, "last_state_at": self.last_state,
                 "last_receiver_change_at": self.last_receiver,
                 "last_channel_change_at": self.last_channel, "last_position_at": None,
