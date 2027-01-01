@@ -1,4 +1,4 @@
-"""Tait-compatible snapshots and bounded event history for one SRM9000."""
+"""Radio snapshots, reception observations and bounded event history for one SRM9000."""
 import asyncio
 import json
 from collections import deque
@@ -139,7 +139,7 @@ class Monitor:
             self.reported_channel = record["reported_channel"]
             self.flags = record["flags"]
             # End an old reception before moving to another channel. For a new
-            # capture publish the channel first, then busy (Tait panel attribution).
+            # capture publish the channel first, then busy, so clients can attribute it correctly.
             if self.busy is True and not new_busy:
                 self.busy = False
                 self.last_receiver = self.last_progress
